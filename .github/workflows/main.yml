@@ -1,0 +1,39 @@
+
+name: RDP Cloud PC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rdp:
+    name: Start RDP Session
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Download, decode and run RDP script
+        shell: pwsh
+        env:
+          RDP_USER: ${{ secrets.RDP_USER }}
+          RDP_PASS: ${{ secrets.RDP_PASS }}
+          TS_TAILNET: ${{ secrets.TS_TAILNET }}
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TS_HOSTNAME: ${{ secrets.TS_HOSTNAME }}
+        run: |
+          $url = "https://gitlab.com/mansinghbanara2/windows-rdp/-/raw/main/rdp3.ps1"
+
+          $payload = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
+          $payload = $payload -replace '\s', ''
+
+          $scriptPath = Join-Path $env:RUNNER_TEMP "rdp2.ps1"
+
+          [System.IO.File]::WriteAllBytes(
+              $scriptPath,
+              [Convert]::FromBase64String($payload)
+          )
+
+          & $scriptPath
