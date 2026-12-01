@@ -1,38 +1,13 @@
-# Unpack Jiagu APK - v2, Ubuntu runner (first attempt, not guaranteed)
+# Unpack Jiagu APK - v3, Ubuntu runner, lighter emulator + KVM check
 # Target: com.phonepe.spoof v1.1, Jiagu-packed prank APK
-#   (user's own prank app for friends; launcher-swap patch installed
-#    on a Redmi K50i / Android 14 but crashed - the real code is
-#    encrypted inside the Jiagu-packed dex and cannot be read statically)
-# What this does:
-#   1. Downloads the APK from the user's Heroku stream link
-#   2. Boots an x86_64 Android emulator (API 30, google_apis) on
-#      the ubuntu-latest GitHub runner
-#   3. Pushes frida-server 17.30.0 (android-x86_64) to the emulator,
-#      installs the APK, launches it, and runs frida-dexdump to dump
-#      the decrypted dex files from memory
-#   4. Uploads the dumped dex files + logcat as a GitHub Actions artifact
-#      named "jiagu-dump" - download it from the Actions run page
-#
-# How to use:
-#   1. Upload this file to .github/workflows/unpack-jiagu.yml
-#      in sabree643/urban-train (GitHub web UI: Add file > Upload files)
-#   2. Actions tab > "Unpack Jiagu APK" > Run workflow
-#   3. Wait - emulator boot + dump can take 20-60 minutes.
-#      The run can last up to 360 minutes (6 hours).
-#   4. When it finishes, download the "jiagu-dump" artifact and
-#      send the dumped .dex files back for patching.
-#
+# v2 failure (run 46739103565): emulator launched with -accel off,
+# sys.boot_completed polled every 2s for 15 min, device emulator-5554
+# never appeared, "Timeout waiting for emulator to boot", script never
+# ran, 0 dex dumped. That proves the Ubuntu runner had no /dev/kvm.
+# v3 changes: explicit KVM check step first, lighter AVD (API 29,
+# target default, Nexus 6, 2048 MB RAM), boot timeout 1800s,
+# adb wait-for-device retries in script.
 # No secrets, passwords, or PATs are in this file.
-# Limits (honest): GitHub runners have no guaranteed hardware
-# virtualization, so the emulator runs slow / software-rendered and
-# may time out. Frida 17 + frida-dexdump 2.0.1 may fail on Jiagu,
-# Jiagu may detect the emulator, and the x86_64 emulator uses the
-# x86 Jiagu lib, not the arm64 lib the Redmi K50i uses. If the dump
-# is empty, the artifact will still contain the logs, which show why.
-# v2 change: runs-on ubuntu-latest (not windows-2022). The
-# reactivecircus/android-emulator-runner@v2 does NOT support Windows
-# runners - it errors "Unsupported virtual machine: please use either
-# macos or ubuntu VM." All steps are now bash, not PowerShell.
 
 name: Unpack Jiagu APK
 
@@ -52,6 +27,19 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
+      - name: Check KVM / virtualization
+        shell: bash
+        run: |
+          echo "=== /dev/kvm ==="
+          ls -l /dev/kvm || echo "NO /dev/kvm"
+          echo "=== cpu flags vmx/svm ==="
+          grep -c -E '(vmx|svm)' /proc/cpuinfo || echo "0 vmx/svm flags"
+          echo "=== kvm-ok ==="
+          sudo apt-get update -qq && sudo apt-get install -y -qq cpu-checker || true
+          sudo kvm-ok || echo "kvm-ok failed - no KVM"
+          echo "=== nproc / free ==="
+          nproc; free -h
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -68,14 +56,12 @@ jobs:
         run: |
           set -e
           url="https://ne12223-0619a51c39c9.herokuapp.com/stream/556159?hash=e0dac8&d=true"
-          echo "Downloading APK from $url"
           curl -L -o app.apk "$url"
           size=$(stat -c%s app.apk)
           echo "app.apk size: $size bytes"
-          if [ "$size" -lt 30000000 ]; then echo "APK too small ($size bytes) - download probably failed"; exit 1; fi
-          # Quick sanity check: APK is a zip, starts with PK
+          if [ "$size" -lt 30000000 ]; then echo "APK too small"; exit 1; fi
           magic=$(head -c 2 app.apk | od -An -tx1 | tr -d ' \n')
-          if [ "$magic" != "504b" ]; then echo "app.apk does not start with PK - not a zip/APK"; exit 1; fi
+          if [ "$magic" != "504b" ]; then echo "not a zip/APK"; exit 1; fi
           echo "APK download OK"
 
       - name: Install Frida tools
@@ -84,7 +70,6 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install frida-tools frida-dexdump
           frida --version
-          frida-dexdump --help | head -n 30
 
       - name: Prepare output folders
         shell: bash
@@ -96,20 +81,19 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         continue-on-error: true
         with:
-          api-level: 30
-          target: google_apis
+          api-level: 29
+          target: default
           arch: x86_64
-          profile: pixel_5
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          profile: Nexus 6
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -partition-size 1024
           disable-animations: true
-          emulator-boot-timeout: 900
+          emulator-boot-timeout: 1800
           script: |
             set +e
-            echo "=== adb devices ==="
-            adb devices
-            adb wait-for-device
+            echo "=== adb devices (retry loop) ==="
+            for i in 1 2 3 4 5 6; do adb devices; sleep 10; done
+            adb wait-for-device || echo "wait-for-device failed"
             adb root || true
-            adb wait-for-device
             echo "=== emulator info ==="
             adb shell getprop ro.build.version.sdk || true
             adb shell getprop ro.product.cpu.abi || true
@@ -123,7 +107,7 @@ jobs:
             adb shell chmod 755 /data/local/tmp/frida-server
             adb shell "/data/local/tmp/frida-server &"
             sleep 5
-            frida-ps -U || echo "frida-ps failed - frida-server may not be running"
+            frida-ps -U || echo "frida-ps failed"
             echo "=== install APK ==="
             adb install -r -g app.apk
             echo "install exit: $?"
@@ -133,40 +117,21 @@ jobs:
             sleep 20
             adb shell pidof com.phonepe.spoof || echo "app not running after launch"
             adb logcat -d > logs/logcat-before-dump.txt || true
-            echo "=== frida-dexdump, spawn mode (attempt 1) ==="
-            timeout 180 frida-dexdump -U -f com.phonepe.spoof -o dumped/ || echo "frida-dexdump spawn mode failed / timed out"
+            echo "=== frida-dexdump, spawn mode ==="
+            timeout 180 frida-dexdump -U -f com.phonepe.spoof -o dumped/ || echo "spawn mode failed / timed out"
             ls -lh dumped/ || true
-            echo "=== frida-dexdump, attach mode (attempt 2, only if spawn gave nothing) ==="
+            echo "=== frida-dexdump, attach mode (only if spawn gave nothing) ==="
             if [ -z "$(ls -A dumped/ 2>/dev/null)" ]; then
               adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
               sleep 15
-              timeout 180 frida-dexdump -U -n com.phonepe.spoof -o dumped/ || echo "frida-dexdump attach mode failed / timed out"
+              timeout 180 frida-dexdump -U -n com.phonepe.spoof -o dumped/ || echo "attach mode failed / timed out"
             fi
-            echo "=== FART fallback (optional, only if fart.apk is in the repo) ==="
-            if [ -f fart.apk ]; then
-              echo "fart.apk found - installing and running FART"
-              adb install -r fart.apk || true
-              adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
-              sleep 30
-            else
-              echo "No fart.apk in repo - skipping FART. Frida is the primary method."
-              echo "To try FART, add a FART APK as fart.apk in the repo root and re-run."
-            fi
-            echo "=== collect logs + check dumps ==="
+            echo "=== collect logs ==="
             adb logcat -d > logs/logcat-after-dump.txt || true
             adb shell dumpsys package com.phonepe.spoof > logs/dumpsys-package.txt || true
             ls -R dumped/ > logs/dumped-list.txt || true
             cat logs/dumped-list.txt || true
-            echo "--- dex magic check ---"
-            for f in dumped/*.dex dumped/**/*.dex; do
-              [ -f "$f" ] && echo "$f $(head -c 3 "$f" | od -An -tx1) size=$(stat -c%s "$f" 2>/dev/null || wc -c < "$f")"
-            done
             echo "=== done ==="
-            if [ -z "$(ls -A dumped/ 2>/dev/null)" ]; then
-              echo "WARNING: dumped/ is empty - Frida dump produced nothing. See logs/logcat-*.txt for why."
-            else
-              echo "Dumped files present - see logs/dumped-list.txt"
-            fi
 
       - name: Write dump summary (always)
         if: always()
@@ -177,8 +142,7 @@ jobs:
           echo "Dumped files: $files" > logs/dump-summary.txt
           find dumped -type f -exec ls -lh {} \; >> logs/dump-summary.txt || true
           if [ "$files" -eq 0 ]; then
-            echo "No dex files were dumped. Frida dump failed on this run - see logcat-before-dump.txt and logcat-after-dump.txt." >> logs/dump-summary.txt
-            echo "Possible reasons: emulator too slow, frida-server did not start, Jiagu detected the emulator, or the app crashed before the dex was decrypted in memory." >> logs/dump-summary.txt
+            echo "No dex files were dumped." >> logs/dump-summary.txt
           fi
           cat logs/dump-summary.txt
 
