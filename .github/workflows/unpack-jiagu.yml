@@ -1,0 +1,192 @@
+# Unpack Jiagu APK - first attempt, not guaranteed
+# Target: com.phonepe.spoof v1.1, Jiagu-packed prank APK
+#   (user's own prank app for friends; launcher-swap patch installed
+#    on a Redmi K50i / Android 14 but crashed - the real code is
+#    encrypted inside the Jiagu-packed dex and cannot be read statically)
+# What this does:
+#   1. Downloads the APK from the user's Heroku stream link
+#   2. Boots an x86_64 Android emulator (API 30, google_apis) on
+#      the windows-2022 GitHub runner
+#   3. Pushes frida-server 17.30.0 (android-x86_64) to the emulator,
+#      installs the APK, launches it, and runs frida-dexdump to dump
+#      the decrypted dex files from memory
+#   4. Uploads the dumped dex files + logcat as a GitHub Actions artifact
+#      named "jiagu-dump" - download it from the Actions run page
+#
+# How to use:
+#   1. Upload this file to .github/workflows/unpack-jiagu.yml
+#      in sabree643/urban-train (GitHub web UI: Add file > Upload files)
+#   2. Actions tab > "Unpack Jiagu APK" > Run workflow
+#   3. Wait - emulator boot + dump can take 20-60 minutes.
+#      The run can last up to 360 minutes (6 hours).
+#   4. When it finishes, download the "jiagu-dump" artifact and
+#      send the dumped .dex files back for patching.
+#
+# No secrets, passwords, or PATs are in this file.
+# Limits (honest): GitHub Windows runners have no guaranteed hardware
+# virtualization, so the emulator runs slow / software-rendered and
+# may time out. Frida 17 + frida-dexdump 2.0.1 may fail on Jiagu,
+# Jiagu may detect the emulator, and the x86_64 emulator uses the
+# x86 Jiagu lib, not the arm64 lib the Redmi K50i uses. If the dump
+# is empty, the artifact will still contain the logs, which show why.
+
+name: Unpack Jiagu APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unpack:
+    name: Dump decrypted dex with Frida
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download APK
+        shell: pwsh
+        run: |
+          $url = "https://ne12223-0619a51c39c9.herokuapp.com/stream/556159?hash=e0dac8&d=true"
+          Write-Host "Downloading APK from $url"
+          Invoke-WebRequest -Uri $url -OutFile app.apk -UseBasicParsing
+          $size = (Get-Item app.apk).Length
+          Write-Host "app.apk size: $size bytes"
+          if ($size -lt 30000000) { throw "APK too small ($size bytes) - download probably failed" }
+          # Quick sanity check: APK is a zip, starts with PK
+          $bytes = [System.IO.File]::ReadAllBytes("app.apk")[0..1]
+          if (-not ($bytes[0] -eq 0x50 -and $bytes[1] -eq 0x4B)) { throw "app.apk does not start with PK - not a zip/APK" }
+          Write-Host "APK download OK"
+
+      - name: Install Frida tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install frida-tools frida-dexdump
+          frida --version
+          frida-dexdump --help | Select-Object -First 30
+
+      - name: Prepare output folders
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dumped | Out-Null
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          Write-Host "Folders ready"
+
+      - name: Boot emulator, install app, dump dex with Frida
+        uses: reactivecircus/android-emulator-runner@v2
+        continue-on-error: true
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: |
+            set +e
+            echo "=== adb devices ==="
+            adb devices
+            adb wait-for-device
+            adb root || true
+            adb wait-for-device
+            echo "=== emulator info ==="
+            adb shell getprop ro.build.version.sdk || true
+            adb shell getprop ro.product.cpu.abi || true
+            echo "=== download frida-server 17.30.0 android-x86_64 ==="
+            curl -L -o frida-server.xz https://github.com/frida/frida/releases/download/17.30.0/frida-server-17.30.0-android-x86_64.xz
+            ls -lh frida-server.xz
+            xz -d -f frida-server.xz || python -c "import lzma,shutil; shutil.copyfileobj(lzma.open('frida-server.xz'), open('frida-server','wb'))"
+            ls -lh frida-server
+            echo "=== push + start frida-server ==="
+            adb push frida-server /data/local/tmp/frida-server
+            adb shell chmod 755 /data/local/tmp/frida-server
+            adb shell "/data/local/tmp/frida-server &"
+            sleep 5
+            frida-ps -U || echo "frida-ps failed - frida-server may not be running"
+            echo "=== install APK ==="
+            adb install -r -g app.apk
+            echo "install exit: $?"
+            adb shell pm list packages | grep phonepe || true
+            echo "=== launch app ==="
+            adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
+            sleep 20
+            adb shell pidof com.phonepe.spoof || echo "app not running after launch"
+            adb logcat -d > logs/logcat-before-dump.txt || true
+            echo "=== frida-dexdump, spawn mode (attempt 1) ==="
+            timeout 180 frida-dexdump -U -f com.phonepe.spoof -o dumped/ || echo "frida-dexdump spawn mode failed / timed out"
+            ls -lh dumped/ || true
+            echo "=== frida-dexdump, attach mode (attempt 2, only if spawn gave nothing) ==="
+            if [ -z "$(ls -A dumped/ 2>/dev/null)" ]; then
+              adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
+              sleep 15
+              timeout 180 frida-dexdump -U -n com.phonepe.spoof -o dumped/ || echo "frida-dexdump attach mode failed / timed out"
+            fi
+            echo "=== FART fallback (optional, only if fart.apk is in the repo) ==="
+            if [ -f fart.apk ]; then
+              echo "fart.apk found - installing and running FART"
+              adb install -r fart.apk || true
+              adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
+              sleep 30
+            else
+              echo "No fart.apk in repo - skipping FART. Frida is the primary method."
+              echo "To try FART, add a FART APK as fart.apk in the repo root and re-run."
+            fi
+            echo "=== collect logs + check dumps ==="
+            adb logcat -d > logs/logcat-after-dump.txt || true
+            adb shell dumpsys package com.phonepe.spoof > logs/dumpsys-package.txt || true
+            ls -R dumped/ > logs/dumped-list.txt || true
+            cat logs/dumped-list.txt || true
+            echo "--- dex magic check ---"
+            for f in dumped/*.dex dumped/**/*.dex; do
+              [ -f "$f" ] && echo "$f $(head -c 3 "$f" | od -An -tx1) size=$(stat -c%s "$f" 2>/dev/null || wc -c < "$f")"
+            done
+            echo "=== done ==="
+            if [ -z "$(ls -A dumped/ 2>/dev/null)" ]; then
+              echo "WARNING: dumped/ is empty - Frida dump produced nothing. See logs/logcat-*.txt for why."
+            else
+              echo "Dumped files present - see logs/dumped-list.txt"
+            fi
+
+      - name: Write dump summary (always)
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dumped | Out-Null
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          $files = Get-ChildItem -Recurse dumped -File -ErrorAction SilentlyContinue
+          "Dumped files: $($files.Count)" | Out-File logs/dump-summary.txt
+          foreach ($f in $files) { "$($f.FullName) $($f.Length) bytes" | Out-File logs/dump-summary.txt -Append }
+          if ($files.Count -eq 0) {
+            "No dex files were dumped. Frida dump failed on this run - see logcat-before-dump.txt and logcat-after-dump.txt." | Out-File logs/dump-summary.txt -Append
+            "Possible reasons: emulator too slow, frida-server did not start, Jiagu detected the emulator, or the app crashed before the dex was decrypted in memory." | Out-File logs/dump-summary.txt -Append
+          }
+          Get-Content logs/dump-summary.txt
+
+      - name: Upload dumped dex + logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jiagu-dump
+          path: |
+            dumped/
+            logs/
+            app.apk
+          if-no-files-found: warn
+          retention-days: 7
