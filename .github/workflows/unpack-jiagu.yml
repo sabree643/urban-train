@@ -1,10 +1,6 @@
 name: Unpack Jiagu APK
 
 on:
-  push:
-    paths:
-      - '.github/workflows/unpack-jiagu.yml'
-      - '.github/scripts/**'
   workflow_dispatch:
     inputs:
       apk_url:
