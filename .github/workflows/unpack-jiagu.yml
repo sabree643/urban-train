@@ -9,10 +9,10 @@ on:
         default: 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true'
 
 jobs:
-  static-analysis:
-    name: Static APK Analysis & Shell Detection
+  unpack:
+    name: Unpack Jiagu Protected APK
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 90
 
     steps:
       - name: Checkout Repository
@@ -29,119 +29,54 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Install Static Analysis Tools
-        run: |
-          python -m pip install --upgrade pip
-          pip install androguard pyaxmlparser
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt apktool unzip wget git xxd
-
-      - name: Download target APK
-        shell: bash
-        env:
-          APK_URL: ${{ github.event.inputs.apk_url || 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true' }}
-          GITHUB_WORKSPACE: ${{ github.workspace }}
-        run: |
-          set -uo pipefail
-          echo "GITHUB_WORKSPACE: $GITHUB_WORKSPACE"
-          echo "Current dir: $(pwd)"
-          ls -la
-          
-          mkdir -p dump_output
-          curl --fail --location --retry 3 --retry-all-errors \
-            --connect-timeout 30 --max-time 600 \
-            --output target.apk "$APK_URL" || {
-            echo "Download failed!"
-            exit 1
-          }
-          
-          test -s target.apk || { echo "APK is empty"; exit 1; }
-          file target.apk
-          cp target.apk dump_output/target.apk
-
-      - name: Run Static Analysis
-        shell: bash
-        continue-on-error: true
-        env:
-          GITHUB_WORKSPACE: ${{ github.workspace }}
-        run: |
-          echo "Running static analysis..."
-          echo "GITHUB_WORKSPACE: $GITHUB_WORKSPACE"
-          ls -la
-          bash .github/scripts/static-analysis.sh || {
-            echo "Static analysis failed, but continuing..."
-            exit 0
-          }
-
-      - name: Upload Static Analysis Results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: static-analysis
-          path: dump_output/static/
-          if-no-files-found: warn
-
-  dynamic-unpack:
-    name: Dynamic Dex Dumping
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install Dynamic Analysis Tools
+      - name: Install Tools
         run: |
           python -m pip install --upgrade pip
           pip install frida-tools frida frida-dexdump androguard pyaxmlparser
           sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt apktool unzip wget git xxd
+          sudo apt-get install -y -qq aapt apktool unzip wget git xxd zipalign apksigner
 
       - name: Download target APK
         shell: bash
         env:
           APK_URL: ${{ github.event.inputs.apk_url || 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true' }}
-          GITHUB_WORKSPACE: ${{ github.workspace }}
         run: |
           set -uo pipefail
-          echo "GITHUB_WORKSPACE: $GITHUB_WORKSPACE"
-          echo "Current dir: $(pwd)"
-          ls -la
-          
-          mkdir -p dump_output
+          echo "Downloading APK..."
           curl --fail --location --retry 3 --retry-all-errors \
             --connect-timeout 30 --max-time 600 \
-            --output target.apk "$APK_URL" || {
-            echo "Download failed!"
-            exit 1
-          }
-          
-          test -s target.apk || { echo "APK is empty"; exit 1; }
+            --output target.apk "$APK_URL"
+          test -s target.apk
           file target.apk
-          cp target.apk dump_output/target.apk
+          ls -la target.apk
 
-      - name: Enable KVM Hardware Acceleration
+      - name: Static Analysis
         shell: bash
         run: |
-          set -euo pipefail
+          mkdir -p dump_output/static
+          python3 << 'PYEOF'
+          from androguard.core.apk import APK
+          import os
+
+          apk = APK("target.apk")
+          print(f"Package: {apk.get_package()}")
+          print(f"App: {apk.get_app_name()}")
+
+          files = apk.get_files()
+          libs = [f for f in files if f.startswith("lib/") and f.endswith(".so")]
+          print(f"Native libs: {libs}")
+          PYEOF
+
+      - name: Enable KVM
+        shell: bash
+        run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           sudo chmod 0666 /dev/kvm || true
-          ls -l /dev/kvm || true
+          ls -l /dev/kvm
 
-      - name: Run Emulator and Dynamic Unpack
+      - name: Run Emulator and Unpack
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 28
@@ -151,19 +86,17 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
           disable-linux-hw-accel: false
           script: |
-            echo "GITHUB_WORKSPACE: $GITHUB_WORKSPACE"
-            echo "Current dir: $(pwd)"
-            ls -la
-            bash .github/scripts/dynamic-unpack.sh || true
-            exit 0
+            bash .github/scripts/unpack.sh
 
-      - name: Upload Dynamic Unpack Results
+      - name: Upload Results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dynamic-unpack
-          path: dump_output/dynamic/
+          name: unpacked-apk
+          path: |
+            dump_output/
+            *.apk
           if-no-files-found: warn
