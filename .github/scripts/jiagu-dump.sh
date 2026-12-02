@@ -50,6 +50,5 @@ adb shell '(/data/local/tmp/frida-server >/dev/null 2>&1 &)'
 echo "=== Verify Frida connection ==="
 frida-ps -U
 
-echo "=== Prepare output directory ==="
-mkdir -p dump_output
-echo "Frida is ready. No DEX-dump command is configured yet.";
+echo "=== Run static and runtime Jiagu inspection ==="
+python .github/scripts/jiagu-runtime-dump.py
