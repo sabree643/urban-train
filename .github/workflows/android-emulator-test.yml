@@ -31,13 +31,18 @@ jobs:
           bash -n .github/scripts/android-emulator-test.sh
           echo "Bash syntax validation passed."
 
-      - name: Check KVM and available disk
+      - name: Enable KVM access
         shell: bash
         run: |
           set -euo pipefail
-          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
           ls -l /dev/kvm
-          df -h /
+          test -r /dev/kvm
+          test -w /dev/kvm
+          echo "KVM is readable and writable by the runner."
 
       - name: Start Android emulator and run test
         uses: reactivecircus/android-emulator-runner@v2
