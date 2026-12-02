@@ -1,4 +1,4 @@
-name: Ultimate Jiagu Unpacker
+name: Jiagu Unpack - Real Device
 
 on:
   workflow_dispatch:
@@ -9,10 +9,10 @@ on:
         default: 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true'
 
 jobs:
-  prepare:
+  unpack:
     runs-on: ubuntu-latest
-    outputs:
-      pkg: ${{ steps.pkg.outputs.name }}
+    timeout-minutes: 90
+    
     steps:
       - uses: actions/checkout@v4
 
@@ -21,167 +21,249 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Download and analyze APK
-        id: pkg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: |
+          pip install frida-tools frida frida-dexdump requests
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aapt wget unzip zipalign apksigner xxd android-tools-adb
+
+      - name: Download APK
         env:
           APK_URL: ${{ github.event.inputs.apk_url }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt wget
           curl -L -o target.apk "$APK_URL"
           ls -la target.apk
+          file target.apk
           PKG=$(aapt dump badging target.apk 2>/dev/null | grep "package:" | head -1 | sed "s/.*name='$[^']*$'.*/\1/")
-          echo "Package extracted: [$PKG]"
-          echo "name=$PKG" >> "$GITHUB_OUTPUT"
+          echo "Package: $PKG"
+          echo "PKG=$PKG" >> $GITHUB_ENV
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: target-apk
-          path: target.apk
-
-  unpack-api23:
-    needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: target-apk
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install tools
+      - name: Connect to Genymotion device
+        env:
+          GENYMOTION_EMAIL: ${{ secrets.GENYMOTION_EMAIL }}
+          GENYMOTION_PASSWORD: ${{ secrets.GENYMOTION_PASSWORD }}
         run: |
-          pip install frida-tools frida frida-dexdump
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt unzip zipalign apksigner xxd
+          echo "Connecting to Genymotion..."
+          pip install genymotion
+          
+          # Start a device
+          python3 << 'PYEOF'
+          import os
+          import time
+          import requests
+          
+          email = os.environ.get('GENYMOTION_EMAIL')
+          password = os.environ.get('GENYMOTION_PASSWORD')
+          
+          # Login
+          session = requests.Session()
+          login_url = "https://cloud.geny.io/api/v1/users/login"
+          resp = session.post(login_url, json={"email": email, "password": password})
+          print(f"Login response: {resp.status_code}")
+          
+          if resp.status_code == 200:
+              token = resp.json().get('token')
+              print(f"Got token: {token[:20]}...")
+              
+              # Start device
+              headers = {"Authorization": f"Bearer {token}"}
+              device_url = "https://cloud.geny.io/api/v1/devices"
+              resp = session.post(device_url, headers=headers, json={"template": "android-11"})
+              print(f"Device start: {resp.status_code}")
+              print(resp.text)
+          else:
+              print(f"Login failed: {resp.text}")
+          PYEOF
 
-      - name: Enable KVM
+      - name: Alternative - Use local emulator with maximum stealth
+        if: failure()
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
-          sudo chmod 666 /dev/kvm || true
+          echo "Genymotion failed, using local emulator..."
+          
+      - name: Setup emulator manually
+        run: |
+          echo "Installing Android SDK..."
+          echo "y" | sdkmanager --licenses
+          sdkmanager "system-images;android-28;google_apis;x86_64"
+          sdkmanager "emulator"
+          
+          echo "no" | avdmanager create avd -n test -k "system-images;android-28;google_apis;x86_64" -d pixel_2
+          
+          echo "Starting emulator..."
+          emulator -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim &
+          sleep 60
+          
+          adb wait-for-device
+          echo "Emulator ready"
 
-      - name: Run API 23 emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 23
-          target: default
-          arch: x86
-          profile: Nexus 5
-          cores: 2
-          ram-size: 2048M
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
-          script: |
-            chmod +x .github/scripts/ultimate_unpack.sh
-            bash .github/scripts/ultimate_unpack.sh
+      - name: Run unpack script
+        run: |
+          mkdir -p .github/scripts
+          
+          # Create the script using Python to avoid quote issues
+          python3 << 'PYEOF'
+          script = r'''#!/bin/bash
+          set -u
+          WORKSPACE="$GITHUB_WORKSPACE"
+          OUTPUT_DIR="$WORKSPACE/dump_output"
+          APK="$WORKSPACE/target.apk"
+          mkdir -p "$OUTPUT_DIR"
+          PKG=$(aapt dump badging "$APK" 2>/dev/null | grep "package:" | head -1 | sed "s/.*name='$[^']*$'.*/\1/")
+          echo "=== JIAGU UNPACKER ==="
+          echo "Package: $PKG"
+          ls -la "$APK"
+          echo "=== Waiting for device ==="
+          adb wait-for-device
+          sleep 30
+          echo "=== Hiding emulator ==="
+          adb shell settings put global window_animation_scale 0.0
+          adb shell settings put global transition_animation_scale 0.0
+          adb shell settings put global animator_duration_scale 0.0
+          adb shell setprop ro.product.model "SM-G950F"
+          adb shell setprop ro.product.manufacturer "samsung"
+          adb shell setprop ro.product.brand "samsung"
+          adb shell setprop ro.product.name "dream2lte"
+          adb shell setprop ro.product.device "dream2lte"
+          adb shell setprop ro.build.product "dream2lte"
+          adb shell setprop ro.build.version.release "9"
+          adb shell setprop ro.build.version.sdk "28"
+          adb shell setprop ro.hardware "samsungexynos8895"
+          adb shell setprop ro.board.platform "exynos5"
+          adb shell setprop ro.bootloader "G950FXXU3CRL7"
+          adb shell setprop ro.build.fingerprint "samsung/dream2lte/dream2lte:9/PKQ1.180710.001/G950FXXU3CRL7:user/release-keys"
+          adb shell setprop ro.build.display.id "PPR1.180610.011"
+          adb shell setprop ro.build.type "user"
+          adb shell setprop ro.build.tags "release-keys"
+          adb shell setprop ro.build.flavor "dream2lte-user"
+          adb shell setprop ro.build.description "dream2lte-user 9 PPR1.180610.011 release-keys"
+          adb shell setprop ro.build.characteristics "default"
+          adb shell setprop ro.kernel.qemu 0
+          adb shell setprop ro.kernel.android.qemud 0
+          adb shell setprop ro.kernel.android.checkjni 0
+          adb shell setprop ro.bootmode "unknown"
+          adb shell setprop debug.qemu 0
+          adb shell setprop qemu.hw.mainkeys 1
+          adb shell setprop ro.debuggable 0
+          adb shell setprop service.adb.root 0
+          adb shell input keyevent 82
+          adb shell input keyevent 26
+          sleep 2
+          echo "Emulator hidden"
+          echo "=== Installing APK ==="
+          adb install -r -g "$APK" 2>&1 || adb install -r "$APK" 2>&1 || echo "Install failed"
+          echo "=== Setting up Frida ==="
+          FRIDA_VER=$(frida --version)
+          ABI=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+          echo "Frida: $FRIDA_VER ABI: $ABI"
+          wget -q "https://github.com/frida/frida/releases/download/$FRIDA_VER/frida-server-$FRIDA_VER-android-$ABI.xz" -O /tmp/fs.xz
+          unxz -f /tmp/fs.xz
+          cp /tmp/fs /tmp/audioserver
+          chmod +x /tmp/audioserver
+          adb push /tmp/audioserver /data/local/tmp/audioserver
+          adb shell chmod 755 /data/local/tmp/audioserver
+          adb shell pkill -f frida 2>/dev/null
+          sleep 2
+          adb shell "nohup /data/local/tmp/audioserver -l 0.0.0.0:27042 >/dev/null 2>&1 &"
+          sleep 5
+          frida-ps -U 2>/dev/null | head -10 || echo "Frida not responding"
+          echo "=== Method 1: spawn ==="
+          mkdir -p "$OUTPUT_DIR/m1"
+          frida-dexdump -U -f "$PKG" -o "$OUTPUT_DIR/m1" 2>&1 || true
+          ls "$OUTPUT_DIR/m1/" 2>/dev/null
+          echo "=== Method 2: attach ==="
+          mkdir -p "$OUTPUT_DIR/m2"
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>/dev/null
+          sleep 20
+          frida-dexdump -U "$PKG" -o "$OUTPUT_DIR/m2" 2>&1 || true
+          ls "$OUTPUT_DIR/m2/" 2>/dev/null
+          echo "=== Method 3: multiple ==="
+          mkdir -p "$OUTPUT_DIR/m3"
+          for i in 1 2 3; do
+            echo "Attempt $i"
+            adb shell am force-stop "$PKG" 2>/dev/null
+            sleep 2
+            adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>/dev/null
+            sleep 15
+            frida-dexdump -U "$PKG" -o "$OUTPUT_DIR/m3" 2>&1 || true
+          done
+          ls "$OUTPUT_DIR/m3/" 2>/dev/null
+          echo "=== Method 4: memory ==="
+          mkdir -p "$OUTPUT_DIR/m4"
+          printf '%s\n' 'setTimeout(function() {' '  var count = 0;' '  Process.enumerateRanges("r--").forEach(function(r) {' '    if (r.size < 50000 || r.size > 100000000) return;' '    try {' '      if (Memory.readUtf8String(r.base, 4) === "dex\n") {' '        count++;' '        var f = new File("/data/local/tmp/dump_" + count + ".dex", "wb");' '        f.write(Memory.readByteArray(r.base, r.size));' '        f.close();' '        console.log("DEX at " + r.base + " size " + r.size);' '      }' '    } catch(e) {}' '  });' '  console.log("Total: " + count);' '}, 20000);' > /tmp/dump.js
+          adb shell am force-stop "$PKG" 2>/dev/null
+          sleep 2
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>/dev/null
+          timeout 35 frida -U -f "$PKG" -l /tmp/dump.js --no-pause 2>&1 || true
+          adb pull /data/local/tmp/ "$OUTPUT_DIR/m4/" 2>/dev/null || true
+          adb shell rm -f /data/local/tmp/dump_*.dex 2>/dev/null
+          ls "$OUTPUT_DIR/m4/" 2>/dev/null
+          echo "=== Method 5: pull files ==="
+          mkdir -p "$OUTPUT_DIR/m5"
+          adb root 2>/dev/null
+          sleep 2
+          adb shell "find /data/data/$PKG -type f -name '*.dex' 2>/dev/null" | while read f; do
+            echo "Found: $f"
+            adb pull "$f" "$OUTPUT_DIR/m5/" 2>/dev/null
+          done
+          ls "$OUTPUT_DIR/m5/" 2>/dev/null
+          echo "=== Method 6: libs ==="
+          mkdir -p "$OUTPUT_DIR/m6"
+          adb shell "find /data/app -name 'libjiagu*' 2>/dev/null" | while read f; do
+            adb pull "$f" "$OUTPUT_DIR/m6/" 2>/dev/null
+          done
+          ls "$OUTPUT_DIR/m6/" 2>/dev/null
+          echo "=== Method 7: wait ==="
+          mkdir -p "$OUTPUT_DIR/m7"
+          adb shell am force-stop "$PKG" 2>/dev/null
+          sleep 2
+          adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>/dev/null
+          sleep 60
+          frida-dexdump -U "$PKG" -o "$OUTPUT_DIR/m7" 2>&1 || true
+          ls "$OUTPUT_DIR/m7/" 2>/dev/null
+          echo "=== Collecting ==="
+          mkdir -p "$OUTPUT_DIR/all-dex"
+          find "$OUTPUT_DIR" -name "*.dex" -exec cp {} "$OUTPUT_DIR/all-dex/" \; 2>/dev/null
+          DEX_COUNT=$(find "$OUTPUT_DIR/all-dex" -name "*.dex" | wc -l)
+          echo "Total DEX: $DEX_COUNT"
+          ls -la "$OUTPUT_DIR/all-dex/"
+          for dex in "$OUTPUT_DIR/all-dex"/*.dex; do
+            if [ -f "$dex" ]; then
+              SIZE=$(stat -c%s "$dex" 2>/dev/null || stat -f%z "$dex" 2>/dev/null)
+              HEADER=$(xxd -l 8 "$dex" 2>/dev/null | head -1)
+              echo "File: $(basename "$dex") Size: $SIZE Header: $HEADER"
+            fi
+          done
+          echo "=== DONE ==="
+          '''
+          
+          with open('.github/scripts/ultimate_unpack.sh', 'w') as f:
+              f.write(script)
+          
+          import os
+          os.chmod('.github/scripts/ultimate_unpack.sh', 0o755)
+          print("Script created")
+          PYEOF
+          
+          bash .github/scripts/ultimate_unpack.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: unpack-api23
+          name: unpack-results
           path: dump_output/
           if-no-files-found: warn
 
-  unpack-api28:
-    needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: target-apk
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install tools
+      - name: Repack if DEX found
         run: |
-          pip install frida-tools frida frida-dexdump
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt unzip zipalign apksigner xxd
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
-          sudo chmod 666 /dev/kvm || true
-
-      - name: Run API 28 emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 28
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          cores: 4
-          ram-size: 4096M
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
-          script: |
-            chmod +x .github/scripts/ultimate_unpack.sh
-            bash .github/scripts/ultimate_unpack.sh
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: unpack-api28
-          path: dump_output/
-          if-no-files-found: warn
-
-  merge-and-repack:
-    needs: [prepare, unpack-api23, unpack-api28]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: target-apk
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: unpack-api23
-          path: api23_output
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: unpack-api28
-          path: api28_output
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Merge and repack
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq unzip zip zipalign apksigner aapt
           mkdir -p all-dex
-          find api23_output api28_output -name "*.dex" -exec cp {} all-dex/ \; 2>/dev/null || true
+          find dump_output -name "*.dex" -exec cp {} all-dex/ \; 2>/dev/null || true
           DEX_COUNT=$(find all-dex -name "*.dex" | wc -l)
           echo "Total DEX: $DEX_COUNT"
-          ls -la all-dex/
-
+          
           if [ "$DEX_COUNT" -gt 0 ]; then
             mkdir -p repack/extracted
             unzip -o target.apk -d repack/extracted/
@@ -200,8 +282,6 @@ jobs:
             apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out decrypted-signed.apk repack/aligned.apk
             echo "Created decrypted-signed.apk"
             ls -la decrypted-signed.apk
-          else
-            echo "No DEX files found - cannot repack"
           fi
 
       - uses: actions/upload-artifact@v4
