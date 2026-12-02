@@ -1,4 +1,4 @@
-name: Jiagu Unpack - Local Emulator
+name: Jiagu Unpack - Genymotion
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ on:
 jobs:
   unpack:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install frida-tools frida frida-dexdump
+          pip install frida-tools frida frida-dexdump requests
           sudo apt-get update -qq
           sudo apt-get install -y -qq aapt wget unzip zipalign apksigner xxd android-tools-adb
 
@@ -39,132 +39,99 @@ jobs:
           ls -la target.apk
           file target.apk
 
-      - name: Create unpack script
+      - name: Start Genymotion device
+        env:
+          GENY_EMAIL: ${{ secrets.GENY_EMAIL }}
+          GENY_PASSWORD: ${{ secrets.GENY_PASSWORD }}
+        run: |
+          python3 .github/scripts/geny_start.py
+
+      - name: Wait for device
+        run: |
+          echo "Waiting for Genymotion device..."
+          adb connect $(cat geny_ip.txt):$(cat geny_port.txt)
+          sleep 30
+          adb devices
+
+      - name: Create and run unpack script
         run: |
           mkdir -p .github/scripts
+          
           python3 -c "
-          import os
-          lines = [
-          '#!/bin/bash',
-          'set -u',
-          'WORKSPACE=\$GITHUB_WORKSPACE',
-          'OUTPUT_DIR=\$WORKSPACE/dump_output',
-          'APK=\$WORKSPACE/target.apk',
-          'mkdir -p \$OUTPUT_DIR',
-          'PKG=\$(aapt dump badging \$APK 2>/dev/null | grep package: | head -1)',
-          'echo Package info: \$PKG',
-          'ls -la \$APK',
-          'echo Waiting for device',
-          'adb wait-for-device',
-          'sleep 30',
-          'echo Hiding emulator',
-          'adb shell settings put global window_animation_scale 0.0',
-          'adb shell settings put global transition_animation_scale 0.0',
-          'adb shell settings put global animator_duration_scale 0.0',
-          'adb shell setprop ro.product.model SM-G950F',
-          'adb shell setprop ro.product.manufacturer samsung',
-          'adb shell setprop ro.product.brand samsung',
-          'adb shell setprop ro.product.name dream2lte',
-          'adb shell setprop ro.product.device dream2lte',
-          'adb shell setprop ro.build.product dream2lte',
-          'adb shell setprop ro.build.version.release 9',
-          'adb shell setprop ro.build.version.sdk 28',
-          'adb shell setprop ro.hardware samsungexynos8895',
-          'adb shell setprop ro.board.platform exynos5',
-          'adb shell setprop ro.bootloader G950FXXU3CRL7',
-          'adb shell setprop ro.build.fingerprint samsung/dream2lte/dream2lte:9/PKQ1.180710.001/G950FXXU3CRL7:user/release-keys',
-          'adb shell setprop ro.build.display.id PPR1.180610.011',
-          'adb shell setprop ro.build.type user',
-          'adb shell setprop ro.build.tags release-keys',
-          'adb shell setprop ro.build.flavor dream2lte-user',
-          'adb shell setprop ro.build.characteristics default',
-          'adb shell setprop ro.kernel.qemu 0',
-          'adb shell setprop ro.kernel.android.qemud 0',
-          'adb shell setprop ro.kernel.android.checkjni 0',
-          'adb shell setprop ro.bootmode unknown',
-          'adb shell setprop debug.qemu 0',
-          'adb shell setprop qemu.hw.mainkeys 1',
-          'adb shell setprop ro.debuggable 0',
-          'adb shell setprop service.adb.root 0',
-          'adb shell input keyevent 82',
-          'adb shell input keyevent 26',
-          'sleep 2',
-          'echo Emulator hidden',
-          'echo Installing APK',
-          'adb install -r -g \$APK 2>&1 || adb install -r \$APK 2>&1 || echo Install failed',
-          'echo Setting up Frida',
-          'FRIDA_VER=\$(frida --version)',
-          'ABI=\$(adb shell getprop ro.product.cpu.abi | tr -d \\\\r)',
-          'echo Frida: \$FRIDA_VER ABI: \$ABI',
-          'wget -q https://github.com/frida/frida/releases/download/\$FRIDA_VER/frida-server-\$FRIDA_VER-android-\$ABI.xz -O /tmp/fs.xz',
-          'unxz -f /tmp/fs.xz',
-          'cp /tmp/fs /tmp/audioserver',
-          'chmod +x /tmp/audioserver',
-          'adb push /tmp/audioserver /data/local/tmp/audioserver',
-          'adb shell chmod 755 /data/local/tmp/audioserver',
-          'adb shell pkill -f frida 2>/dev/null',
-          'sleep 2',
-          'adb shell nohup /data/local/tmp/audioserver -l 0.0.0.0:27042 >/dev/null 2>&1 &',
-          'sleep 5',
-          'frida-ps -U 2>/dev/null | head -10 || echo Frida not responding',
-          'echo Method 1 spawn',
-          'mkdir -p \$OUTPUT_DIR/m1',
-          'frida-dexdump -U -f \$PKG -o \$OUTPUT_DIR/m1 2>&1 || true',
-          'ls \$OUTPUT_DIR/m1/ 2>/dev/null',
-          'echo Method 2 attach',
-          'mkdir -p \$OUTPUT_DIR/m2',
-          'adb shell monkey -p \$PKG -c android.intent.category.LAUNCHER 1 2>/dev/null',
-          'sleep 20',
-          'frida-dexdump -U \$PKG -o \$OUTPUT_DIR/m2 2>&1 || true',
-          'ls \$OUTPUT_DIR/m2/ 2>/dev/null',
-          'echo Method 3 multiple',
-          'mkdir -p \$OUTPUT_DIR/m3',
-          'for i in 1 2 3; do',
-          '  echo Attempt \$i',
-          '  adb shell am force-stop \$PKG 2>/dev/null',
-          '  sleep 2',
-          '  adb shell monkey -p \$PKG -c android.intent.category.LAUNCHER 1 2>/dev/null',
-          '  sleep 15',
-          '  frida-dexdump -U \$PKG -o \$OUTPUT_DIR/m3 2>&1 || true',
-          'done',
-          'ls \$OUTPUT_DIR/m3/ 2>/dev/null',
-          'echo Method 4 pull',
-          'mkdir -p \$OUTPUT_DIR/m4',
-          'adb root 2>/dev/null',
-          'sleep 2',
-          'adb shell find /data/data -type f -name classes.dex 2>/dev/null | head -20',
-          'adb shell find /data/app -type f -name classes.dex 2>/dev/null | head -20',
-          'ls \$OUTPUT_DIR/m4/ 2>/dev/null',
-          'echo Collecting',
-          'mkdir -p \$OUTPUT_DIR/all-dex',
-          'find \$OUTPUT_DIR -name *.dex -exec cp {} \$OUTPUT_DIR/all-dex/ \; 2>/dev/null',
-          'DEX_COUNT=\$(find \$OUTPUT_DIR/all-dex -name *.dex | wc -l)',
-          'echo Total_DEX: \$DEX_COUNT',
-          'ls -la \$OUTPUT_DIR/all-dex/',
-          'echo DONE',
-          ]
+          script = '''#!/bin/bash
+          set -u
+          WORKSPACE=\$GITHUB_WORKSPACE
+          OUTPUT_DIR=\$WORKSPACE/dump_output
+          APK=\$WORKSPACE/target.apk
+          mkdir -p \$OUTPUT_DIR
+          PKG=\$(aapt dump badging \$APK 2>/dev/null | grep package: | head -1 | sed s/.*name=\\\\\\'\\\\\\'// | awk {print\$1})
+          echo Package: \$PKG
+          ls -la \$APK
+          adb wait-for-device
+          sleep 20
+          echo Installing APK
+          adb install -r -g \$APK 2>&1 || adb install -r \$APK 2>&1 || echo Install failed
+          echo Setting up Frida
+          FRIDA_VER=\$(frida --version)
+          ABI=\$(adb shell getprop ro.product.cpu.abi | tr -d \\\\r)
+          echo Frida: \$FRIDA_VER ABI: \$ABI
+          wget -q https://github.com/frida/frida/releases/download/\$FRIDA_VER/frida-server-\$FRIDA_VER-android-\$ABI.xz -O /tmp/fs.xz
+          unxz -f /tmp/fs.xz
+          cp /tmp/fs /tmp/audioserver
+          chmod +x /tmp/audioserver
+          adb push /tmp/audioserver /data/local/tmp/audioserver
+          adb shell chmod 755 /data/local/tmp/audioserver
+          adb shell pkill -f frida 2>/dev/null
+          sleep 2
+          adb shell nohup /data/local/tmp/audioserver -l 0.0.0.0:27042 >/dev/null 2>&1 &
+          sleep 5
+          frida-ps -U 2>/dev/null | head -10 || echo Frida not responding
+          echo Method 1 spawn
+          mkdir -p \$OUTPUT_DIR/m1
+          frida-dexdump -U -f \$PKG -o \$OUTPUT_DIR/m1 2>&1 || true
+          ls \$OUTPUT_DIR/m1/ 2>/dev/null
+          echo Method 2 attach
+          mkdir -p \$OUTPUT_DIR/m2
+          adb shell monkey -p \$PKG -c android.intent.category.LAUNCHER 1 2>/dev/null
+          sleep 20
+          frida-dexdump -U \$PKG -o \$OUTPUT_DIR/m2 2>&1 || true
+          ls \$OUTPUT_DIR/m2/ 2>/dev/null
+          echo Method 3 multiple
+          mkdir -p \$OUTPUT_DIR/m3
+          for i in 1 2 3; do
+            echo Attempt \$i
+            adb shell am force-stop \$PKG 2>/dev/null
+            sleep 2
+            adb shell monkey -p \$PKG -c android.intent.category.LAUNCHER 1 2>/dev/null
+            sleep 15
+            frida-dexdump -U \$PKG -o \$OUTPUT_DIR/m3 2>&1 || true
+          done
+          ls \$OUTPUT_DIR/m3/ 2>/dev/null
+          echo Method 4 pull
+          mkdir -p \$OUTPUT_DIR/m4
+          adb root 2>/dev/null
+          sleep 2
+          adb shell find /data/data/\$PKG -type f -name *.dex 2>/dev/null | while read f; do
+            echo Found: \$f
+            adb pull \$f \$OUTPUT_DIR/m4/ 2>/dev/null
+          done
+          ls \$OUTPUT_DIR/m4/ 2>/dev/null
+          echo Collecting
+          mkdir -p \$OUTPUT_DIR/all-dex
+          find \$OUTPUT_DIR -name *.dex -exec cp {} \$OUTPUT_DIR/all-dex/ \; 2>/dev/null
+          DEX_COUNT=\$(find \$OUTPUT_DIR/all-dex -name *.dex | wc -l)
+          echo Total_DEX: \$DEX_COUNT
+          ls -la \$OUTPUT_DIR/all-dex/
+          echo DONE
+          '''
           with open('.github/scripts/ultimate_unpack.sh', 'w') as f:
-              f.write('\n'.join(lines))
+              f.write(script)
+          import os
           os.chmod('.github/scripts/ultimate_unpack.sh', 0o755)
-          print('Script created successfully')
+          print('Script created')
           "
-
-      - name: Enable KVM
-        run: |
-          sudo chmod 666 /dev/kvm || true
-
-      - name: Run emulator and unpack
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 28
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          cores: 4
-          ram-size: 4096M
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
-          script: bash .github/scripts/ultimate_unpack.sh
+          
+          bash .github/scripts/ultimate_unpack.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
