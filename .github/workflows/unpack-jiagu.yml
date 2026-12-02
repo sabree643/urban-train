@@ -1,159 +1,91 @@
-# Unpack Jiagu APK - v3, Ubuntu runner, lighter emulator + KVM check
-# Target: com.phonepe.spoof v1.1, Jiagu-packed prank APK
-# v2 failure (run 46739103565): emulator launched with -accel off,
-# sys.boot_completed polled every 2s for 15 min, device emulator-5554
-# never appeared, "Timeout waiting for emulator to boot", script never
-# ran, 0 dex dumped. That proves the Ubuntu runner had no /dev/kvm.
-# v3 changes: explicit KVM check step first, lighter AVD (API 29,
-# target default, Nexus 6, 2048 MB RAM), boot timeout 1800s,
-# adb wait-for-device retries in script.
-# No secrets, passwords, or PATs are in this file.
-
 name: Unpack Jiagu APK
 
 on:
   workflow_dispatch:
-
-permissions:
-  contents: read
+    inputs:
+      apk_url:
+        description: 'Direct download URL for the target APK'
+        required: false
+        default: ''
 
 jobs:
-  unpack:
+  dump-dex:
     name: Dump decrypted dex with Frida
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repo
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Check KVM / virtualization
-        shell: bash
-        run: |
-          echo "=== /dev/kvm ==="
-          ls -l /dev/kvm || echo "NO /dev/kvm"
-          echo "=== cpu flags vmx/svm ==="
-          grep -c -E '(vmx|svm)' /proc/cpuinfo || echo "0 vmx/svm flags"
-          echo "=== kvm-ok ==="
-          sudo apt-get update -qq && sudo apt-get install -y -qq cpu-checker || true
-          sudo kvm-ok || echo "kvm-ok failed - no KVM"
-          echo "=== nproc / free ==="
-          nproc; free -h
-
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Set up Python 3.11
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.10'
 
-      - name: Download APK
-        shell: bash
+      - name: Install Host Dependencies
         run: |
-          set -e
-          url="https://ne12223-0619a51c39c9.herokuapp.com/stream/556159?hash=e0dac8&d=true"
-          curl -L -o app.apk "$url"
-          size=$(stat -c%s app.apk)
-          echo "app.apk size: $size bytes"
-          if [ "$size" -lt 30000000 ]; then echo "APK too small"; exit 1; fi
-          magic=$(head -c 2 app.apk | od -An -tx1 | tr -d ' \n')
-          if [ "$magic" != "504b" ]; then echo "not a zip/APK"; exit 1; fi
-          echo "APK download OK"
+          python -m pip install --upgrade pip
+          pip install frida-tools frida
 
-      - name: Install Frida tools
-        shell: bash
+      - name: Enable KVM Hardware Acceleration
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install frida-tools frida-dexdump
-          frida --version
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
 
-      - name: Prepare output folders
-        shell: bash
-        run: |
-          mkdir -p dumped logs
-          echo "Folders ready"
-
-      - name: Boot emulator, install app, dump dex with Frida
+      - name: Run AVD and Dump Dex
         uses: reactivecircus/android-emulator-runner@v2
-        continue-on-error: true
         with:
-          api-level: 29
+          api-level: 28
           target: default
           arch: x86_64
-          profile: Nexus 6
-          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -partition-size 1024
+          profile: pixel
+          cores: 2
+          ram-size: 2048M
           disable-animations: true
-          emulator-boot-timeout: 1800
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
           script: |
-            set +e
-            echo "=== adb devices (retry loop) ==="
-            for i in 1 2 3 4 5 6; do adb devices; sleep 10; done
-            adb wait-for-device || echo "wait-for-device failed"
-            adb root || true
-            echo "=== emulator info ==="
-            adb shell getprop ro.build.version.sdk || true
-            adb shell getprop ro.product.cpu.abi || true
-            echo "=== download frida-server 17.30.0 android-x86_64 ==="
-            curl -L -o frida-server.xz https://github.com/frida/frida/releases/download/17.30.0/frida-server-17.30.0-android-x86_64.xz
-            ls -lh frida-server.xz
-            xz -d -f frida-server.xz
-            ls -lh frida-server
-            echo "=== push + start frida-server ==="
-            adb push frida-server /data/local/tmp/frida-server
-            adb shell chmod 755 /data/local/tmp/frida-server
-            adb shell "/data/local/tmp/frida-server &"
-            sleep 5
-            frida-ps -U || echo "frida-ps failed"
-            echo "=== install APK ==="
-            adb install -r -g app.apk
-            echo "install exit: $?"
-            adb shell pm list packages | grep phonepe || true
-            echo "=== launch app ==="
-            adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
-            sleep 20
-            adb shell pidof com.phonepe.spoof || echo "app not running after launch"
-            adb logcat -d > logs/logcat-before-dump.txt || true
-            echo "=== frida-dexdump, spawn mode ==="
-            timeout 180 frida-dexdump -U -f com.phonepe.spoof -o dumped/ || echo "spawn mode failed / timed out"
-            ls -lh dumped/ || true
-            echo "=== frida-dexdump, attach mode (only if spawn gave nothing) ==="
-            if [ -z "$(ls -A dumped/ 2>/dev/null)" ]; then
-              adb shell monkey -p com.phonepe.spoof -c android.intent.category.LAUNCHER 1 || true
-              sleep 15
-              timeout 180 frida-dexdump -U -n com.phonepe.spoof -o dumped/ || echo "attach mode failed / timed out"
-            fi
-            echo "=== collect logs ==="
-            adb logcat -d > logs/logcat-after-dump.txt || true
-            adb shell dumpsys package com.phonepe.spoof > logs/dumpsys-package.txt || true
-            ls -R dumped/ > logs/dumped-list.txt || true
-            cat logs/dumped-list.txt || true
-            echo "=== done ==="
+            # 1. Verify ADB connection and boot completion
+            adb wait-for-device
+            while [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != "1" ]; do
+              echo "Waiting for emulator to finish booting..."
+              sleep 3
+            done
+            echo "Emulator boot complete."
 
-      - name: Write dump summary (always)
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p dumped logs
-          files=$(find dumped -type f 2>/dev/null | wc -l)
-          echo "Dumped files: $files" > logs/dump-summary.txt
-          find dumped -type f -exec ls -lh {} \; >> logs/dump-summary.txt || true
-          if [ "$files" -eq 0 ]; then
-            echo "No dex files were dumped." >> logs/dump-summary.txt
-          fi
-          cat logs/dump-summary.txt
+            # 2. Setup frida-server
+            FRIDA_VERSION=$(python -c "import frida; print(frida.__version__)")
+            echo "Frida version: $FRIDA_VERSION"
+            
+            curl -L -o frida-server.xz "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz"
+            xz -d frida-server.xz
+            chmod +x frida-server
+            
+            adb root
+            adb push frida-server /data/local/tmp/
+            adb shell "chmod 755 /data/local/tmp/frida-server"
+            adb shell "/data/local/tmp/frida-server &" &
+            sleep 4
 
-      - name: Upload dumped dex + logs
+            # 3. Verify Frida responds
+            frida-ps -U
+
+            # 4. Run your unpacking script (e.g., FRIDA-DEXDump)
+            mkdir -p dump_output
+            # Add your execution command here, for example:
+            # python run_dump.py
+
+      - name: Upload Dumped Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jiagu-dump
-          path: |
-            dumped/
-            logs/
-            app.apk
+          path: dump_output/
           if-no-files-found: warn
-          retention-days: 7
