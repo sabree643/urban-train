@@ -81,7 +81,7 @@ echo ""
 echo "=== Method 3: Memory scan ==="
 mkdir -p "$OUTPUT_DIR/memory-scan"
 
-cat > /tmp/scan.js << 'EOF'
+cat > /tmp/scan.js <<'FRIDA_EOF'
 setTimeout(function() {
   var count = 0;
   Process.enumerateRanges('r--').forEach(function(r) {
@@ -98,7 +98,7 @@ setTimeout(function() {
   });
   console.log("Total: " + count);
 }, 15000);
-EOF
+FRIDA_EOF
 
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>/dev/null || true
 timeout 30 frida -U -f "$PKG" -l /tmp/scan.js --no-pause 2>&1 || true
@@ -145,22 +145,13 @@ if [ "$DEX_COUNT" -gt 0 ]; then
   cd ..
   
   # Generate keystore
-  keytool -genkeypair -v \
-    -keystore debug.keystore \
-    -storepass android -alias androiddebugkey \
-    -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null
+  keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null
   
   # Zipalign
   zipalign -f 4 repacked-unsigned.apk repacked-aligned.apk 2>/dev/null || cp repacked-unsigned.apk repacked-aligned.apk
   
   # Sign
-  apksigner sign \
-    --ks debug.keystore \
-    --ks-pass pass:android \
-    --key-pass pass:android \
-    --out "$WORKSPACE/decrypted-signed.apk" \
-    repacked-aligned.apk 2>&1
+  apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out "$WORKSPACE/decrypted-signed.apk" repacked-aligned.apk 2>&1
   
   echo "Signed APK created!"
   ls -la "$WORKSPACE/decrypted-signed.apk"
