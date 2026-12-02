@@ -1,0 +1,96 @@
+name: Analyze second APK (static only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download supplied APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL='https://ne12221-3f26ffb5addc.herokuapp.com/stream/557626?hash=e0dac8&d=true'
+          curl --fail --location --retry 2 --connect-timeout 20 --max-time 300 "$URL" -o sample.apk
+          SIZE=$(stat -c%s sample.apk)
+          if [ "$SIZE" -lt 100000 ] || [ "$SIZE" -gt 100000000 ]; then
+            echo "Unexpected APK size: $SIZE bytes"
+            exit 1
+          fi
+          if [ "$(head -c 2 sample.apk)" != 'PK' ]; then
+            echo "Download is not a ZIP/APK file."
+            file sample.apk
+            exit 1
+          fi
+          mkdir -p report
+          sha256sum sample.apk | tee report/sha256.txt
+          file sample.apk | tee report/file-type.txt
+
+      - name: Inspect APK without executing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile, hashlib, json, re, os
+          apk = "sample.apk"
+          out = "report"
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              with open(out + "/file-list.txt", "w") as f:
+                  f.write("\n".join(names))
+              summary = {
+                  "entry_count": len(names),
+                  "dex_files": [],
+                  "native_libraries": [],
+                  "jiagu_indicators": [],
+                  "resource_counts": {},
+              }
+              for n in names:
+                  low = n.lower()
+                  if re.search(r'(^|/)classes(\d*)\.dex$', low):
+                      b = z.read(n)
+                      summary["dex_files"].append({
+                          "name": n, "size": len(b),
+                          "sha256": hashlib.sha256(b).hexdigest()
+                      })
+                  if low.endswith(".so"):
+                      summary["native_libraries"].append(n)
+                  if any(k in low for k in ("jiagu", "libjiagu", ".jgapp")):
+                      summary["jiagu_indicators"].append(n)
+                  ext = os.path.splitext(low)[1] or "[no extension]"
+                  summary["resource_counts"][ext] = summary["resource_counts"].get(ext, 0) + 1
+              # Search printable strings in ordinary non-DEX files only.
+              patterns = re.compile(rb'https?://[^\s"\'<>]+|[A-Za-z0-9._%+-]+\.[A-Za-z]{2,}')
+              found = set()
+              for n in names:
+                  low = n.lower()
+                  if low.endswith((".dex", ".so")) or n.endswith("/"):
+                      continue
+                  try:
+                      data = z.read(n)
+                  except Exception:
+                      continue
+                  for m in patterns.findall(data):
+                      s = m.decode("utf-8", "replace")
+                      if len(s) > 5:
+                          found.add(n + ": " + s[:300])
+              with open(out + "/summary.json", "w") as f:
+                  json.dump(summary, f, indent=2)
+              with open(out + "/visible-url-and-domain-hints.txt", "w") as f:
+                  f.write("\n".join(sorted(found)) if found else "No printable URL/domain hints found in scanned non-DEX/non-native files.")
+          PY
+          unzip -t sample.apk > report/zip-integrity.txt
+          echo "Static inspection completed. APK was not installed or executed."
+
+      - name: Upload static report
+        uses: actions/upload-artifact@v4
+        with:
+          name: second-apk-static-report
+          path: report/
+          if-no-files-found: error
+          retention-days: 14
