@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-WORKSPACE="/github/workspace"
+WORKSPACE="${GITHUB_WORKSPACE:-$PWD}"
 OUTPUT_DIR="$WORKSPACE/dump_output/dynamic"
 APK="$WORKSPACE/target.apk"
 mkdir -p "$OUTPUT_DIR"
