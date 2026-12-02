@@ -41,7 +41,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p dump_output
-          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 \\
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 \
             --output target.apk "$APK_URL"
           test -s target.apk
           file target.apk
