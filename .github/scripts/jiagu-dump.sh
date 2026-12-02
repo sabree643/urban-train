@@ -25,6 +25,14 @@ if [[ "$booted" -ne 1 ]]; then
 fi
 echo "Emulator boot complete."
 
+if [[ ! -s target.apk ]]; then
+  echo "ERROR: target.apk was not downloaded."
+  exit 1
+fi
+
+echo "=== Install target APK ==="
+adb install -r target.apk
+
 echo "=== Install matching Frida server ==="
 FRIDA_VERSION="$(python -c 'import frida; print(frida.__version__)')"
 echo "Frida version: $FRIDA_VERSION"
