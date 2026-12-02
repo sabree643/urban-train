@@ -1,74 +1,183 @@
-name: Unpack Jiagu APK
+name: Ultimate Jiagu Unpacker
 
 on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: 'APK download URL'
+        description: 'APK URL'
         required: false
         default: 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true'
 
 jobs:
-  unpack:
-    name: Advanced Jiagu Unpack
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-
+    outputs:
+      pkg: ${{ steps.pkg.outputs.name }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install tools
-        run: |
-          pip install frida-tools frida frida-dexdump androguard
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt apktool unzip wget xxd zipalign apksigner
-
-      - name: Download APK
+      - name: Download and analyze APK
         env:
           APK_URL: ${{ github.event.inputs.apk_url }}
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq aapt wget
           curl -L -o target.apk "$APK_URL"
-          file target.apk
-          ls -la target.apk
+          PKG=$(aapt dump badging target.apk 2>/dev/null | grep package | head -1 | cut -d"'" -f2)
+          echo "name=$PKG" >> $GITHUB_OUTPUT
+          echo "Package: $PKG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: target-apk
+          path: target.apk
 
+  unpack-api23:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: target-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install tools
+        run: |
+          pip install frida-tools frida frida-dexdump
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aapt unzip zipalign apksigner keytool
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           sudo chmod 666 /dev/kvm || true
+      - name: Run API 23 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 23
+          target: default
+          arch: x86
+          profile: Nexus 5
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
+          script: |
+            chmod +x .github/scripts/ultimate_unpack.sh
+            bash .github/scripts/ultimate_unpack.sh "${{ needs.prepare.outputs.pkg }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unpack-api23
+          path: dump_output/
+          if-no-files-found: warn
 
-      - name: Run emulator and unpack
+  unpack-api28:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: target-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install tools
+        run: |
+          pip install frida-tools frida frida-dexdump
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aapt unzip zipalign apksigner keytool
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          sudo chmod 666 /dev/kvm || true
+      - name: Run API 28 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 28
-          target: default
+          target: google_apis
           arch: x86_64
-          profile: pixel
+          profile: pixel_2
           cores: 4
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
           script: |
-            chmod +x .github/scripts/unpack.sh
-            bash .github/scripts/unpack.sh
-
-      - name: Upload results
+            chmod +x .github/scripts/ultimate_unpack.sh
+            bash .github/scripts/ultimate_unpack.sh "${{ needs.prepare.outputs.pkg }}"
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: unpacked-apk
-          path: |
-            dump_output/
-            decrypted-signed.apk
-            target.apk
+          name: unpack-api28
+          path: dump_output/
+          if-no-files-found: warn
+
+  merge-and-repack:
+    needs: [prepare, unpack-api23, unpack-api28]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: target-apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: unpack-api23
+          path: api23_output
+      - uses: actions/download-artifact@v4
+        with:
+          name: unpack-api28
+          path: api28_output
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Merge and repack
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq unzip zip zipalign apksigner aapt
+          mkdir -p all-dex
+          find api23_output api28_output -name "*.dex" -exec cp {} all-dex/ \; 2>/dev/null
+          DEX_COUNT=$(find all-dex -name "*.dex" | wc -l)
+          echo "Total DEX: $DEX_COUNT"
+          ls -la all-dex/
+          
+          if [ "$DEX_COUNT" -gt 0 ]; then
+            mkdir -p repack/extracted
+            unzip -o target.apk -d repack/extracted/
+            i=1
+            for dex in $(find all-dex -name "*.dex" | sort); do
+              if [ $i -eq 1 ]; then
+                cp "$dex" repack/extracted/classes.dex
+              else
+                cp "$dex" repack/extracted/classes$i.dex
+              fi
+              i=$((i + 1))
+            done
+            cd repack/extracted && zip -r ../unsigned.apk . && cd ../..
+            keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" 2>/dev/null
+            zipalign -f 4 repack/unsigned.apk repack/aligned.apk
+            apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out decrypted-signed.apk repack/aligned.apk
+            echo "Created decrypted-signed.apk"
+            ls -la decrypted-signed.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-apk
+          path: decrypted-signed.apk
           if-no-files-found: warn
