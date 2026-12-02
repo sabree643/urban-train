@@ -45,6 +45,8 @@ packages = [x.split(":", 1)[1] for x in run(["adb", "shell", "pm", "list", "pack
 if len(packages) != 1:
     raise RuntimeError("Expected exactly one third-party package on this clean emulator; found: " + repr(packages))
 package = packages[0]
+if package.lower() == "com.phonepe.spoof" or "phonepe" in package.lower():
+    raise SystemExit("Safety stop: this APK identifies as a PhonePe-spoof package. Runtime DEX extraction is disabled; use static defensive review only.")
 with open(os.path.join(OUT, "app-analysis.json"), "w") as f:
     json.dump({"package": package, "embedded_dex": dex_names, "native_libraries": native_names}, f, indent=2)
 print("Detected package:", package)
