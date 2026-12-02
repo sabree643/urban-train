@@ -9,7 +9,7 @@ on:
 jobs:
   android-emulator:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,21 +20,35 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Start Android 15 emulator and test ADB
+      - name: Start Android emulator and test ADB
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 34
           target: google_apis
           arch: x86_64
-          profile: pixel_7
-          emulator-options: -no-window -no-audio -no-boot-anim
+          profile: pixel_6
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          emulator-boot-timeout: 600
           disable-animations: true
           script: |
+            set -e
+            adb devices -l
             adb wait-for-device
+            for i in $(seq 1 60); do
+              BOOTED=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              if [ "$BOOTED" = "1" ]; then
+                break
+              fi
+              sleep 5
+            done
+            test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+            echo "Android release:"
             adb shell getprop ro.build.version.release
+            echo "Android SDK:"
             adb shell getprop ro.build.version.sdk
+            echo "Device model:"
             adb shell getprop ro.product.model
-            adb shell settings get global airplane_mode_on
+            echo "Installed packages:"
             adb shell pm list packages | head -n 20
             adb logcat -d -t 300 > emulator-logcat.txt
             adb exec-out screencap -p > emulator-screenshot.png
