@@ -22,15 +22,17 @@ jobs:
           java-version: '17'
 
       - name: Download and analyze APK
+        id: pkg
         env:
           APK_URL: ${{ github.event.inputs.apk_url }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq aapt wget
           curl -L -o target.apk "$APK_URL"
-          PKG=$(aapt dump badging target.apk 2>/dev/null | grep package | head -1 | cut -d"'" -f2)
-          echo "name=$PKG" >> $GITHUB_OUTPUT
-          echo "Package: $PKG"
+          ls -la target.apk
+          PKG=$(aapt dump badging target.apk 2>/dev/null | grep "package:" | head -1 | sed "s/.*name='$[^']*$'.*/\1/")
+          echo "Package extracted: [$PKG]"
+          echo "name=$PKG" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -61,7 +63,7 @@ jobs:
         run: |
           pip install frida-tools frida frida-dexdump
           sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt unzip zipalign apksigner
+          sudo apt-get install -y -qq aapt unzip zipalign apksigner xxd
 
       - name: Enable KVM
         run: |
@@ -83,7 +85,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
           script: |
             chmod +x .github/scripts/ultimate_unpack.sh
-            bash .github/scripts/ultimate_unpack.sh "${{ needs.prepare.outputs.pkg }}"
+            bash .github/scripts/ultimate_unpack.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -116,7 +118,7 @@ jobs:
         run: |
           pip install frida-tools frida frida-dexdump
           sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt unzip zipalign apksigner
+          sudo apt-get install -y -qq aapt unzip zipalign apksigner xxd
 
       - name: Enable KVM
         run: |
@@ -138,7 +140,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
           script: |
             chmod +x .github/scripts/ultimate_unpack.sh
-            bash .github/scripts/ultimate_unpack.sh "${{ needs.prepare.outputs.pkg }}"
+            bash .github/scripts/ultimate_unpack.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -179,7 +181,7 @@ jobs:
           DEX_COUNT=$(find all-dex -name "*.dex" | wc -l)
           echo "Total DEX: $DEX_COUNT"
           ls -la all-dex/
-          
+
           if [ "$DEX_COUNT" -gt 0 ]; then
             mkdir -p repack/extracted
             unzip -o target.apk -d repack/extracted/
