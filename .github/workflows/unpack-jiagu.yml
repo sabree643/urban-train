@@ -15,19 +15,23 @@ jobs:
       pkg: ${{ steps.pkg.outputs.name }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - name: Download and analyze APK
         env:
           APK_URL: ${{ github.event.inputs.apk_url }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq aapt wget
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aapt wget
           curl -L -o target.apk "$APK_URL"
           PKG=$(aapt dump badging target.apk 2>/dev/null | grep package | head -1 | cut -d"'" -f2)
           echo "name=$PKG" >> $GITHUB_OUTPUT
           echo "Package: $PKG"
+
       - uses: actions/upload-artifact@v4
         with:
           name: target-apk
@@ -39,27 +43,33 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: target-apk
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
+
       - name: Install tools
         run: |
           pip install frida-tools frida frida-dexdump
           sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt unzip zipalign apksigner keytool
+          sudo apt-get install -y -qq aapt unzip zipalign apksigner
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           sudo chmod 666 /dev/kvm || true
+
       - name: Run API 23 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -74,6 +84,7 @@ jobs:
           script: |
             chmod +x .github/scripts/ultimate_unpack.sh
             bash .github/scripts/ultimate_unpack.sh "${{ needs.prepare.outputs.pkg }}"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -87,27 +98,33 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: target-apk
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
+
       - name: Install tools
         run: |
           pip install frida-tools frida frida-dexdump
           sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt unzip zipalign apksigner keytool
+          sudo apt-get install -y -qq aapt unzip zipalign apksigner
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
           sudo chmod 666 /dev/kvm || true
+
       - name: Run API 28 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -122,6 +139,7 @@ jobs:
           script: |
             chmod +x .github/scripts/ultimate_unpack.sh
             bash .github/scripts/ultimate_unpack.sh "${{ needs.prepare.outputs.pkg }}"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -136,23 +154,28 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: target-apk
+
       - uses: actions/download-artifact@v4
         with:
           name: unpack-api23
           path: api23_output
+
       - uses: actions/download-artifact@v4
         with:
           name: unpack-api28
           path: api28_output
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - name: Merge and repack
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq unzip zip zipalign apksigner aapt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unzip zip zipalign apksigner aapt
           mkdir -p all-dex
-          find api23_output api28_output -name "*.dex" -exec cp {} all-dex/ \; 2>/dev/null
+          find api23_output api28_output -name "*.dex" -exec cp {} all-dex/ \; 2>/dev/null || true
           DEX_COUNT=$(find all-dex -name "*.dex" | wc -l)
           echo "Total DEX: $DEX_COUNT"
           ls -la all-dex/
@@ -175,7 +198,10 @@ jobs:
             apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out decrypted-signed.apk repack/aligned.apk
             echo "Created decrypted-signed.apk"
             ls -la decrypted-signed.apk
+          else
+            echo "No DEX files found - cannot repack"
           fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: final-apk
