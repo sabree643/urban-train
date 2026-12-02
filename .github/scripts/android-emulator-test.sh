@@ -1,51 +1,53 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-OUT_DIR="${GITHUB_WORKSPACE:-.}"
-cd "$OUT_DIR"
+cd "${GITHUB_WORKSPACE:-.}"
 
-echo "=== ADB device list ==="
-adb devices -l
-
-echo "=== Wait for ADB device ==="
-adb wait-for-device
-
-echo "=== Wait for Android boot ==="
+echo "=== Waiting for an online Android emulator ==="
+serial=""
 booted=0
-for attempt in $(seq 1 90); do
-  state="$(adb -e get-state 2>/dev/null || true)"
-  if [[ "$state" == "device" ]]; then
-    value="$(adb -e shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-    if [[ "$value" == "1" ]]; then
-      booted=1
-      break
+
+for attempt in $(seq 1 120); do
+  serial="$(adb devices | awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" { print $1; exit }' || true)"
+
+  if [[ -n "$serial" ]]; then
+    state="$(adb -s "$serial" get-state 2>/dev/null || true)"
+    if [[ "$state" == "device" ]]; then
+      value="$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+      if [[ "$value" == "1" ]]; then
+        booted=1
+        break
+      fi
     fi
   fi
+
   sleep 5
 done
 
 if [[ "$booted" -ne 1 ]]; then
-  echo "ERROR: Android did not finish booting within 450 seconds."
+  echo "ERROR: No fully booted emulator was detected within 600 seconds."
   adb devices -l || true
-  adb -e shell getprop || true
-  adb -e logcat -d -t 500 > emulator-logcat.txt || true
+  if [[ -n "$serial" ]]; then
+    adb -s "$serial" logcat -d -t 500 > emulator-logcat.txt || true
+  fi
   exit 1
 fi
 
+echo "=== Connected emulator: $serial ==="
 echo "=== Android details ==="
 printf 'Android release: '
-adb -e shell getprop ro.build.version.release
+adb -s "$serial" shell getprop ro.build.version.release
 printf 'Android SDK: '
-adb -e shell getprop ro.build.version.sdk
+adb -s "$serial" shell getprop ro.build.version.sdk
 printf 'Device model: '
-adb -e shell getprop ro.product.model
+adb -s "$serial" shell getprop ro.product.model
 
 echo "=== Package manager check ==="
-adb -e shell pm list packages | head -n 20
+adb -s "$serial" shell pm list packages | sed -n '1,20p'
 
 echo "=== Capture diagnostics ==="
-adb -e logcat -d -t 500 > emulator-logcat.txt
-adb -e exec-out screencap -p > emulator-screenshot.png
+adb -s "$serial" logcat -d -t 500 > emulator-logcat.txt
+adb -s "$serial" exec-out screencap -p > emulator-screenshot.png
 
 test -s emulator-screenshot.png
 test -s emulator-logcat.txt
