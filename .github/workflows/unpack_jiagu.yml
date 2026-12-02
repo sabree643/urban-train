@@ -1,0 +1,151 @@
+name: Unpack Jiagu APK
+
+on:
+  push:
+    paths:
+      - '.github/workflows/unpack-jiagu.yml'
+      - '.github/scripts/**'
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: 'Direct download URL for the target APK'
+        required: false
+        default: 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true'
+      package_name:
+        description: 'Package name (auto-detected if empty)'
+        required: false
+        default: ''
+
+jobs:
+  # ================================================================
+  # Job 1: Static Analysis (no emulator needed)
+  # ================================================================
+  static-analysis:
+    name: Static APK Analysis & Shell Detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Static Analysis Tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install androguard pyaxmlparser
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aapt apktool unzip wget git xxd
+
+      - name: Download target APK
+        shell: bash
+        env:
+          APK_URL: ${{ github.event.inputs.apk_url || 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true' }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p dump_output
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 \
+            --output target.apk "$APK_URL"
+          test -s target.apk
+          file target.apk
+          cp target.apk dump_output/target.apk
+
+      - name: Run Static Analysis
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ github.event.inputs.package_name }}
+        run: bash .github/scripts/static-analysis.sh
+
+      - name: Upload Static Analysis Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-analysis
+          path: dump_output/static/
+          if-no-files-found: warn
+
+  # ================================================================
+  # Job 2: Dynamic Unpacking (with emulator)
+  # ================================================================
+  dynamic-unpack:
+    name: Dynamic Dex Dumping
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Dynamic Analysis Tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install frida-tools frida frida-dexdump androguard pyaxmlparser
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aapt apktool unzip wget git xxd
+
+      - name: Download target APK
+        shell: bash
+        env:
+          APK_URL: ${{ github.event.inputs.apk_url || 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true' }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p dump_output
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 \
+            --output target.apk "$APK_URL"
+          test -s target.apk
+          file target.apk
+          cp target.apk dump_output/target.apk
+
+      - name: Enable KVM Hardware Acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Run Emulator and Dynamic Unpack
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 28
+          target: default
+          arch: x86_64
+          profile: pixel
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          disable-linux-hw-accel: false
+          script: bash .github/scripts/dynamic-unpack.sh
+
+      - name: Upload Dynamic Unpack Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dynamic-unpack
+          path: dump_output/dynamic/
+          if-no-files-found: warn
