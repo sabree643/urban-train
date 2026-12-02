@@ -2,6 +2,9 @@ name: Android Emulator Test
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/android-emulator-test.yml"
 
 jobs:
   android-emulator:
