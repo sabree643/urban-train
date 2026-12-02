@@ -1,14 +1,18 @@
 #!/bin/bash
 set -u
 
-PKG="$1"
 WORKSPACE="$GITHUB_WORKSPACE"
 OUTPUT_DIR="$WORKSPACE/dump_output"
 APK="$WORKSPACE/target.apk"
 mkdir -p "$OUTPUT_DIR"
 
+# Extract package name directly from APK (reliable)
+PKG=$(aapt dump badging "$APK" 2>/dev/null | grep "package:" | head -1 | sed "s/.*name='$[^']*$'.*/\1/")
+
 echo "=== ULTIMATE JIAGU UNPACKER ==="
 echo "Package: $PKG"
+echo "APK: $APK"
+ls -la "$APK"
 
 # ============================================================
 # PHASE 1: Deep emulator hiding
@@ -17,47 +21,37 @@ echo "=== Phase 1: Hiding emulator ==="
 adb wait-for-device
 sleep 40
 
-# Disable animations
 adb shell settings put global window_animation_scale 0.0
 adb shell settings put global transition_animation_scale 0.0
 adb shell settings put global animator_duration_scale 0.0
 
-# Change all device identifiers
-adb shell setprop ro.product.model "SM-G950F"
-adb shell setprop ro.product.manufacturer "samsung"
-adb shell setprop ro.product.brand "samsung"
-adb shell setprop ro.product.name "dream2lte"
-adb shell setprop ro.product.device "dream2lte"
-adb shell setprop ro.build.product "dream2lte"
-adb shell setprop ro.build.version.release "9"
-adb shell setprop ro.build.version.sdk "28"
-adb shell setprop ro.hardware "samsungexynos8895"
-adb shell setprop ro.board.platform "exynos5"
-adb shell setprop ro.bootloader "G950FXXU3CRL7"
-adb shell setprop ro.build.fingerprint "samsung/dream2lte/dream2lte:9/PKQ1.180710.001/G950FXXU3CRL7:user/release-keys"
-adb shell setprop ro.build.display.id "PPR1.180610.011"
-adb shell setprop ro.build.type "user"
-adb shell setprop ro.build.tags "release-keys"
-adb shell setprop ro.build.flavor "dream2lte-user"
-adb shell setprop ro.build.description "dream2lte-user 9 PPR1.180610.011 release-keys"
-adb shell setprop ro.build.characteristics "default"
+adb shell "setprop ro.product.model 'SM-G950F'"
+adb shell "setprop ro.product.manufacturer 'samsung'"
+adb shell "setprop ro.product.brand 'samsung'"
+adb shell "setprop ro.product.name 'dream2lte'"
+adb shell "setprop ro.product.device 'dream2lte'"
+adb shell "setprop ro.build.product 'dream2lte'"
+adb shell "setprop ro.build.version.release '9'"
+adb shell "setprop ro.build.version.sdk '28'"
+adb shell "setprop ro.hardware 'samsungexynos8895'"
+adb shell "setprop ro.board.platform 'exynos5'"
+adb shell "setprop ro.bootloader 'G950FXXU3CRL7'"
+adb shell "setprop ro.build.fingerprint 'samsung/dream2lte/dream2lte:9/PKQ1.180710.001/G950FXXU3CRL7:user/release-keys'"
+adb shell "setprop ro.build.display.id 'PPR1.180610.011'"
+adb shell "setprop ro.build.type 'user'"
+adb shell "setprop ro.build.tags 'release-keys'"
+adb shell "setprop ro.build.flavor 'dream2lte-user'"
+adb shell "setprop ro.build.description 'dream2lte-user 9 PPR1.180610.011 release-keys'"
+adb shell "setprop ro.build.characteristics 'default'"
+adb shell "setprop ro.kernel.qemu 0"
+adb shell "setprop ro.kernel.android.qemud 0"
+adb shell "setprop ro.kernel.android.checkjni 0"
+adb shell "setprop ro.bootmode 'unknown'"
+adb shell "setprop debug.qemu 0"
+adb shell "setprop qemu.hw.mainkeys 1"
+adb shell "setprop ro.debuggable 0"
+adb shell "setprop service.adb.root 0"
 
-# Hide emulator traces
-adb shell setprop ro.kernel.qemu 0
-adb shell setprop ro.kernel.android.qemud 0
-adb shell setprop ro.kernel.android.checkjni 0
-adb shell setprop ro.bootmode "unknown"
-adb shell setprop ro.bootmode2 "unknown"
-adb shell setprop ro.hardware.audio.primary "primary"
-adb shell setprop ro.hardware.gps "gps"
-adb shell setprop debug.qemu "0"
-adb shell setprop qemu.hw.mainkeys "1"
-
-# Hide root
-adb shell setprop ro.debuggable 0
-adb shell setprop service.adb.root 0
-
-# Unlock screen
 adb shell input keyevent 82
 adb shell input keyevent 26
 sleep 2
@@ -78,30 +72,25 @@ FRIDA_VER=$(frida --version)
 ABI=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
 echo "Frida: $FRIDA_VER ABI: $ABI"
 
-# Download frida-server
 wget -q "https://github.com/frida/frida/releases/download/$FRIDA_VER/frida-server-$FRIDA_VER-android-$ABI.xz" -O /tmp/fs.xz
 unxz -f /tmp/fs.xz
 
-# Rename to system process name
 cp /tmp/fs /tmp/audioserver
 chmod +x /tmp/audioserver
 adb push /tmp/audioserver /data/local/tmp/audioserver
 adb shell chmod 755 /data/local/tmp/audioserver
 
-# Kill any existing
 adb shell pkill -f frida 2>/dev/null
 adb shell pkill -f fs 2>/dev/null
 sleep 2
 
-# Start frida-server
 adb shell "nohup /data/local/tmp/audioserver -l 0.0.0.0:27042 >/dev/null 2>&1 &"
 sleep 5
 
-# Verify
 frida-ps -U 2>/dev/null | head -10 || echo "Frida not responding"
 
 # ============================================================
-# PHASE 4: Method 1 - frida-dexdump spawn (fresh)
+# PHASE 4: Method 1 - frida-dexdump spawn
 # ============================================================
 echo ""
 echo "=== Method 1: frida-dexdump spawn ==="
@@ -177,22 +166,18 @@ echo ""
 echo "=== Method 5: Pull app files ==="
 mkdir -p "$OUTPUT_DIR/m5"
 
-# Try root
 adb root 2>/dev/null
 sleep 2
 
-# Search for DEX in app data
 adb shell "find /data/data/$PKG -type f -name '*.dex' 2>/dev/null" | while read f; do
   echo "Found: $f"
   adb pull "$f" "$OUTPUT_DIR/m5/" 2>/dev/null
 done
 
-# Search in cache
 adb shell "find /data/data/$PKG/cache -type f 2>/dev/null" | while read f; do
   adb pull "$f" "$OUTPUT_DIR/m5/" 2>/dev/null
 done
 
-# Search in files
 adb shell "find /data/data/$PKG/files -type f 2>/dev/null" | while read f; do
   adb pull "$f" "$OUTPUT_DIR/m5/" 2>/dev/null
 done
@@ -200,19 +185,17 @@ done
 ls "$OUTPUT_DIR/m5/" 2>/dev/null
 
 # ============================================================
-# PHASE 9: Method 6 - Pull libjiagu and related files
+# PHASE 9: Method 6 - Pull native libs
 # ============================================================
 echo ""
 echo "=== Method 6: Pull native libs ==="
 mkdir -p "$OUTPUT_DIR/m6"
 
-# Pull libjiagu
 adb shell "find /data/app -name 'libjiagu*' 2>/dev/null" | while read f; do
   echo "Found: $f"
   adb pull "$f" "$OUTPUT_DIR/m6/" 2>/dev/null
 done
 
-# Pull libshell
 adb shell "find /data/app -name 'libshell*' 2>/dev/null" | while read f; do
   adb pull "$f" "$OUTPUT_DIR/m6/" 2>/dev/null
 done
@@ -226,13 +209,11 @@ echo ""
 echo "=== Method 7: Extended wait ==="
 mkdir -p "$OUTPUT_DIR/m7"
 
-# Launch and let it run for 60 seconds
 adb shell am force-stop "$PKG" 2>/dev/null
 sleep 2
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 2>/dev/null
 sleep 60
 
-# Try dump
 frida-dexdump -U "$PKG" -o "$OUTPUT_DIR/m7" 2>&1 || true
 ls "$OUTPUT_DIR/m7/" 2>/dev/null
 
@@ -246,10 +227,8 @@ find "$OUTPUT_DIR" -name "*.dex" -exec cp {} "$OUTPUT_DIR/all-dex/" \; 2>/dev/nu
 DEX_COUNT=$(find "$OUTPUT_DIR/all-dex" -name "*.dex" | wc -l)
 echo "Total DEX files: $DEX_COUNT"
 
-# Show sizes
 ls -la "$OUTPUT_DIR/all-dex/"
 
-# Check DEX validity
 for dex in "$OUTPUT_DIR/all-dex"/*.dex; do
   if [ -f "$dex" ]; then
     SIZE=$(stat -c%s "$dex" 2>/dev/null || stat -f%z "$dex" 2>/dev/null)
