@@ -4,79 +4,50 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: 'Direct download URL for the target APK'
+        description: 'APK download URL'
         required: false
         default: 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true'
 
 jobs:
   unpack:
-    name: Unpack Jiagu Protected APK
+    name: Advanced Jiagu Unpack
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Install Tools
+      - name: Install tools
         run: |
-          python -m pip install --upgrade pip
-          pip install frida-tools frida frida-dexdump androguard pyaxmlparser
+          pip install frida-tools frida frida-dexdump androguard
           sudo apt-get update -qq
-          sudo apt-get install -y -qq aapt apktool unzip wget git xxd zipalign apksigner
+          sudo apt-get install -y -qq aapt apktool unzip wget xxd zipalign apksigner
 
-      - name: Download target APK
-        shell: bash
+      - name: Download APK
         env:
-          APK_URL: ${{ github.event.inputs.apk_url || 'https://ne12223-0619a51c39c9.herokuapp.com/stream/557448?hash=e0dac8&d=true' }}
+          APK_URL: ${{ github.event.inputs.apk_url }}
         run: |
-          set -uo pipefail
-          echo "Downloading APK..."
-          curl --fail --location --retry 3 --retry-all-errors \
-            --connect-timeout 30 --max-time 600 \
-            --output target.apk "$APK_URL"
-          test -s target.apk
+          curl -L -o target.apk "$APK_URL"
           file target.apk
           ls -la target.apk
 
-      - name: Static Analysis
-        shell: bash
-        run: |
-          mkdir -p dump_output/static
-          python3 << 'PYEOF'
-          from androguard.core.apk import APK
-          import os
-
-          apk = APK("target.apk")
-          print(f"Package: {apk.get_package()}")
-          print(f"App: {apk.get_app_name()}")
-
-          files = apk.get_files()
-          libs = [f for f in files if f.startswith("lib/") and f.endswith(".so")]
-          print(f"Native libs: {libs}")
-          PYEOF
-
       - name: Enable KVM
-        shell: bash
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
-          sudo chmod 0666 /dev/kvm || true
-          ls -l /dev/kvm
+          sudo chmod 666 /dev/kvm || true
 
-      - name: Run Emulator and Unpack
+      - name: Run emulator and unpack
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 28
@@ -87,16 +58,17 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
-          disable-linux-hw-accel: false
           script: |
+            chmod +x .github/scripts/unpack.sh
             bash .github/scripts/unpack.sh
 
-      - name: Upload Results
+      - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: unpacked-apk
           path: |
             dump_output/
-            *.apk
+            decrypted-signed.apk
+            target.apk
           if-no-files-found: warn
