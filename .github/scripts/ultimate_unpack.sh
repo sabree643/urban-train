@@ -6,7 +6,6 @@ OUTPUT_DIR="$WORKSPACE/dump_output"
 APK="$WORKSPACE/target.apk"
 mkdir -p "$OUTPUT_DIR"
 
-# Extract package name directly from APK (reliable)
 PKG=$(aapt dump badging "$APK" 2>/dev/null | grep "package:" | head -1 | sed "s/.*name='$[^']*$'.*/\1/")
 
 echo "=== ULTIMATE JIAGU UNPACKER ==="
@@ -14,9 +13,6 @@ echo "Package: $PKG"
 echo "APK: $APK"
 ls -la "$APK"
 
-# ============================================================
-# PHASE 1: Deep emulator hiding
-# ============================================================
 echo "=== Phase 1: Hiding emulator ==="
 adb wait-for-device
 sleep 40
@@ -58,15 +54,9 @@ sleep 2
 
 echo "Emulator hidden"
 
-# ============================================================
-# PHASE 2: Install APK
-# ============================================================
 echo "=== Phase 2: Installing APK ==="
 adb install -r -g "$APK" 2>&1 || adb install -r "$APK" 2>&1 || echo "Install failed"
 
-# ============================================================
-# PHASE 3: Setup Frida (stealth mode)
-# ============================================================
 echo "=== Phase 3: Setting up Frida ==="
 FRIDA_VER=$(frida --version)
 ABI=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
@@ -89,18 +79,12 @@ sleep 5
 
 frida-ps -U 2>/dev/null | head -10 || echo "Frida not responding"
 
-# ============================================================
-# PHASE 4: Method 1 - frida-dexdump spawn
-# ============================================================
 echo ""
 echo "=== Method 1: frida-dexdump spawn ==="
 mkdir -p "$OUTPUT_DIR/m1"
 frida-dexdump -U -f "$PKG" -o "$OUTPUT_DIR/m1" 2>&1 || true
 ls "$OUTPUT_DIR/m1/" 2>/dev/null
 
-# ============================================================
-# PHASE 5: Method 2 - Launch app, wait, then attach
-# ============================================================
 echo ""
 echo "=== Method 2: Launch and attach ==="
 mkdir -p "$OUTPUT_DIR/m2"
@@ -109,9 +93,6 @@ sleep 20
 frida-dexdump -U "$PKG" -o "$OUTPUT_DIR/m2" 2>&1 || true
 ls "$OUTPUT_DIR/m2/" 2>/dev/null
 
-# ============================================================
-# PHASE 6: Method 3 - Multiple launches with dumps
-# ============================================================
 echo ""
 echo "=== Method 3: Multiple attempts ==="
 mkdir -p "$OUTPUT_DIR/m3"
@@ -125,31 +106,11 @@ for i in 1 2 3; do
 done
 ls "$OUTPUT_DIR/m3/" 2>/dev/null
 
-# ============================================================
-# PHASE 7: Method 4 - Memory dump via Frida script
-# ============================================================
 echo ""
 echo "=== Method 4: Memory dump ==="
 mkdir -p "$OUTPUT_DIR/m4"
 
-cat > /tmp/dump.js <<'JSEOF'
-setTimeout(function() {
-  var count = 0;
-  Process.enumerateRanges('r--').forEach(function(r) {
-    if (r.size < 50000 || r.size > 100000000) return;
-    try {
-      if (Memory.readUtf8String(r.base, 4) === 'dex\n') {
-        count++;
-        var f = new File('/data/local/tmp/dump_' + count + '.dex', 'wb');
-        f.write(Memory.readByteArray(r.base, r.size));
-        f.close();
-        console.log('DEX at ' + r.base + ' size ' + r.size);
-      }
-    } catch(e) {}
-  });
-  console.log('Total: ' + count);
-}, 20000);
-JSEOF
+printf '%s\n' 'setTimeout(function() {' '  var count = 0;' '  Process.enumerateRanges("r--").forEach(function(r) {' '    if (r.size < 50000 || r.size > 100000000) return;' '    try {' '      if (Memory.readUtf8String(r.base, 4) === "dex\n") {' '        count++;' '        var f = new File("/data/local/tmp/dump_" + count + ".dex", "wb");' '        f.write(Memory.readByteArray(r.base, r.size));' '        f.close();' '        console.log("DEX at " + r.base + " size " + r.size);' '      }' '    } catch(e) {}' '  });' '  console.log("Total: " + count);' '}, 20000);' > /tmp/dump.js
 
 adb shell am force-stop "$PKG" 2>/dev/null
 sleep 2
@@ -159,9 +120,6 @@ adb pull /data/local/tmp/ "$OUTPUT_DIR/m4/" 2>/dev/null || true
 adb shell rm -f /data/local/tmp/dump_*.dex 2>/dev/null
 ls "$OUTPUT_DIR/m4/" 2>/dev/null
 
-# ============================================================
-# PHASE 8: Method 5 - Pull from app directories
-# ============================================================
 echo ""
 echo "=== Method 5: Pull app files ==="
 mkdir -p "$OUTPUT_DIR/m5"
@@ -184,9 +142,6 @@ done
 
 ls "$OUTPUT_DIR/m5/" 2>/dev/null
 
-# ============================================================
-# PHASE 9: Method 6 - Pull native libs
-# ============================================================
 echo ""
 echo "=== Method 6: Pull native libs ==="
 mkdir -p "$OUTPUT_DIR/m6"
@@ -202,9 +157,6 @@ done
 
 ls "$OUTPUT_DIR/m6/" 2>/dev/null
 
-# ============================================================
-# PHASE 10: Method 7 - Long wait and dump
-# ============================================================
 echo ""
 echo "=== Method 7: Extended wait ==="
 mkdir -p "$OUTPUT_DIR/m7"
@@ -217,9 +169,6 @@ sleep 60
 frida-dexdump -U "$PKG" -o "$OUTPUT_DIR/m7" 2>&1 || true
 ls "$OUTPUT_DIR/m7/" 2>/dev/null
 
-# ============================================================
-# PHASE 11: Collect and analyze
-# ============================================================
 echo ""
 echo "=== Collecting results ==="
 mkdir -p "$OUTPUT_DIR/all-dex"
@@ -239,4 +188,3 @@ done
 
 echo ""
 echo "=== DONE ==="
-echo "Check dump_output/ for results"
