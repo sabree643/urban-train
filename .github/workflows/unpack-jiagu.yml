@@ -59,36 +59,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
           disable-linux-hw-accel: false
-          script: |
-            # 1. Verify ADB connection and boot completion
-            adb wait-for-device
-            while [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != "1" ]; do
-              echo "Waiting for emulator to finish booting..."
-              sleep 3
-            done
-            echo "Emulator boot complete."
-
-            # 2. Setup frida-server
-            FRIDA_VERSION=$(python -c "import frida; print(frida.__version__)")
-            echo "Frida version: $FRIDA_VERSION"
-            
-            curl -L -o frida-server.xz "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz"
-            xz -d frida-server.xz
-            chmod +x frida-server
-            
-            adb root
-            adb push frida-server /data/local/tmp/
-            adb shell "chmod 755 /data/local/tmp/frida-server"
-            adb shell "/data/local/tmp/frida-server &" &
-            sleep 4
-
-            # 3. Verify Frida responds
-            frida-ps -U
-
-            # 4. Run your unpacking script (e.g., FRIDA-DEXDump)
-            mkdir -p dump_output
-            # Add your execution command here, for example:
-            # python run_dump.py
+          script: bash .github/scripts/jiagu-dump.sh
 
       - name: Upload Dumped Artifacts
         if: always()
