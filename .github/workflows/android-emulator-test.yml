@@ -51,7 +51,7 @@ jobs:
           heap-size: 512M
           disk-size: 4G
           sdcard-path-or-size: 512M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          emulator-options: -no-window
           emulator-boot-timeout: 600
           disable-linux-hw-accel: false
           disable-animations: true
